@@ -1,6 +1,58 @@
 #!/usr/bin/bash
 # Purpose: Creates a system information report and sends the output to a file for analysis
 
+# --- Settings ----------------------------------------------------------------
+WIDTH=78               # report width in columns
+
+# --- Look & feel -------------------------------------------------------------
+# Rules use Unicode line characters when the locale supports UTF-8, plain ASCII otherwise.
+if [[ ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} =~ [Uu][Tt][Ff]-?8 ]]; then
+    THICK='━'; THIN='─'
+else
+    THICK='='; THIN='-'
+fi
+
+# Colors start empty so the report file stays plain text. Nothing in this
+# script calls enable_color; it is here for when you add terminal output.
+BOLD='' DIM='' RED='' GREEN='' YELLOW='' RESET=''
+enable_color() {
+    BOLD=$'\e[1m'; DIM=$'\e[2m'; RESET=$'\e[0m'
+    RED=$'\e[31m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'
+}
+
+# --- Formatting helpers ------------------------------------------------------
+rule() {                  # rule CHAR COUNT -> CHAR repeated COUNT times
+    local i out=''
+    for (( i = 0; i < $2; i++ )); do out+=$1; done
+    printf '%s' "$out"
+}
+
+banner() {                # banner "TITLE" -> title between two heavy rules
+    local bar
+    bar=$(rule "$THICK" "$WIDTH")
+    printf '%s\n %s%s%s\n%s\n' "$bar" "$BOLD" "$1" "$RESET" "$bar"
+}
+
+section() {               # section "TITLE" -> title, time collected (right), thin rule
+    local title=$1 stamp
+    stamp=$(date +'%H:%M:%S')
+    printf '\n %s%s%s%*s\n' "$BOLD" "$title" "$RESET" $(( WIDTH - ${#title} - 1 )) "$stamp"
+    printf ' %s\n' "$(rule "$THIN" $(( WIDTH - 1 )))"
+}
+
+kv() {                    # kv "Label" "value" -> aligned label/value row
+    printf '  %s%-14s%s %s\n' "$DIM" "$1" "$RESET" "$2"
+}
+
+block() {                 # block "Label" "content" -> sub-heading with indented content
+    printf '\n  %s%s%s\n' "$BOLD" "$1" "$RESET"
+    if [[ -n $2 ]]; then
+        printf '%s\n' "$2" | sed '/./s/^/    /'
+    else
+        printf '    (none)\n'
+    fi
+}
+
 # Create reports directory if it doesn't exist
 mkdir -p reports || { echo "Failed to create reports directory!"; exit 1; }
 
@@ -9,21 +61,16 @@ timestamp=$(date +'%Y-%m-%d_%H-%M-%S')
 outfile="reports/systemreport_$timestamp.txt"
 
 {
-	echo '--------------'
-	echo 'System Report'
-	echo '--------------'
+	banner "SYSTEM REPORT"
 	echo
 
 	# Print date
 	report_date=$(date +'%A %B %d, %Y (%I:%M %p)')
-	echo "Report Date: $report_date"
-	echo
+	kv "Report Date" "$report_date"
 
 	# Linux system info
+	section "SYSTEM INFO"
 	echo
-	echo 'System Info'
-	echo '-----------'
-	echo "Timestamp: $(date +'%Y-%m-%d %H:%M:%S')"
 	kernel=$(uname -rv)
 	distro=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Unknown}")
 	cpu_model=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | sed 's/^ //')
@@ -37,22 +84,24 @@ else
 	services="systemctl not available (non-systemd system?)"
 fi
 	if command -v journalctl >/dev/null 2>&1; then
-	failedlogins=$(journalctl -q --no-pager -g "Failed password" 2>/dev/null | grep -v sudo | tail -n 10)
+	failedlogins=$(journalctl -q --no-pager -g '(?i)failed password|authentication failure|failed (su|login)\b' 2>/dev/null | tail -n 10)
 	[ -z "$failedlogins" ] && failedlogins="None found (or insufficient permissions to read logs)"
 else
 	failedlogins="journalctl not available on this system"
 fi
 
-	printf "Kernel: %s\nDistro: %s\nCPU Model: %s\nArchitecture: %s\nCPU Cores: %s\nHostname: %s\nProcess Count: %s\nActive Services:\n%s\nFailed Login Attempts:\n%s\n" \
-  "$kernel" "$distro" "$cpu_model" "$arch" "$cpu_cores" "$hostname" "$process_count" "$services" "$failedlogins"
-
-	echo
-	echo "=============================="
+	kv "Kernel"        "$kernel"
+	kv "Distro"        "$distro"
+	kv "CPU Model"     "$cpu_model"
+	kv "Architecture"  "$arch"
+	kv "CPU Cores"     "$cpu_cores"
+	kv "Hostname"      "$hostname"
+	kv "Process Count" "$process_count"
+	block "Active Services" "$services"
+	block "Failed Login Attempts" "$failedlogins"
 
 	# Network info
-	echo 'Network Info'
-	echo '------------'
-	echo "Timestamp: $(date +'%Y-%m-%d %H:%M:%S')"
+	section "NETWORK INFO"
 
 	ipaddress=$(ip -4 address show | grep inet)
 	iproute=$(ip route show)
@@ -68,16 +117,13 @@ else
 	publicip="curl not installed"
 fi
 
-	printf "IP Addresses:\n%s\n\nRouting Table:\n%s\nActive Network Connections:\n%s\nPublic IP Address:\n%s\n" \
-	  "$ipaddress" "$iproute" "$connections" "$publicip"
-
-	echo
-	echo "=============================="
+	block "IP Addresses" "$ipaddress"
+	block "Routing Table" "$iproute"
+	block "Active Network Connections" "$connections"
+	block "Public IP Address" "$publicip"
 
 	# System Utilization Info
-	echo 'System Utilization Info'
-	echo '-----------------------'
-	echo "Timestamp: $(date +'%Y-%m-%d %H:%M:%S')"
+	section "SYSTEM UTILIZATION INFO"
 
 	ram=$(free -h)
 	uptime=$(uptime)
@@ -86,16 +132,15 @@ fi
 	loadavg=$(uptime | awk -F'load average:' '{ print $2 }')
 	swap=$(free -h | grep Swap)
 
-	printf "RAM Utilization:\n%s\n\nSystem Uptime:\n%s\nCPU Utilization:\n%s\nDisk Usage:\n%s\nLoad Average:\n%s\nSwap Usage:\n%s\n" \
-		"$ram" "$uptime" "$cpu" "$disk" "$loadavg" "$swap"
-
-	echo
-	echo "=============================="
+	block "RAM Utilization" "$ram"
+	block "System Uptime" "$uptime"
+	block "CPU Utilization" "$cpu"
+	block "Disk Usage" "$disk"
+	block "Load Average" "$loadavg"
+	block "Swap Usage" "$swap"
 
 	# PCIe / GPU Info
-	echo 'PCIe / GPU Info'
-	echo '---------------'
-	echo "Timestamp: $(date +'%Y-%m-%d %H:%M:%S')"
+	section "PCIE / GPU INFO"
 
 	if command -v lspci >/dev/null 2>&1; then
 		pcie_devices=$(lspci)
@@ -120,8 +165,15 @@ fi
 	fi
 	[ -z "$amd_driver" ] && amd_driver="rocm-smi not found (no AMD ROCm driver, or not installed)"
 
-	printf "All PCIe Devices:\n%s\n\nGPU Device(s):\n%s\n\nGPU Kernel Driver In Use:\n%s\n\nNVIDIA Driver Info (nvidia-smi):\n%s\n\nAMD ROCm Driver Info (rocm-smi):\n%s\n" \
-		"$pcie_devices" "$gpu_devices" "$gpu_kernel_driver" "$nvidia_driver" "$amd_driver"
+	block "All PCIe Devices" "$pcie_devices"
+	block "GPU Device(s)" "$gpu_devices"
+	block "GPU Kernel Driver In Use" "$gpu_kernel_driver"
+	block "NVIDIA Driver Info (nvidia-smi)" "$nvidia_driver"
+	block "AMD ROCm Driver Info (rocm-smi)" "$amd_driver"
+
+	# Footer
+	echo
+	rule "$THICK" "$WIDTH"; echo
 
 } > "$outfile"
 
